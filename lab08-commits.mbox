@@ -1,0 +1,1295 @@
+From 5eb848679d869d629ce5d7d18ab83426b900e4e2 Mon Sep 17 00:00:00 2001
+From: Student <student@example.com>
+Date: Thu, 10 Dec 2026 21:09:18 +0500
+Subject: [PATCH 1/7] Add the three learning functions, pinned dependencies and
+ their tests
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Wi6k31MMLh1rxYce2cn5os
+---
+ pyproject.toml         | 12 ++++++++++++
+ requirements.txt       | 11 +++++++++++
+ shoplearn/__init__.py  |  1 +
+ shoplearn/learners.py  | 31 +++++++++++++++++++++++++++++++
+ tests/test_learners.py | 18 ++++++++++++++++++
+ 5 files changed, 73 insertions(+)
+ create mode 100644 pyproject.toml
+ create mode 100644 requirements.txt
+ create mode 100644 shoplearn/__init__.py
+ create mode 100644 shoplearn/learners.py
+ create mode 100644 tests/test_learners.py
+
+diff --git a/pyproject.toml b/pyproject.toml
+new file mode 100644
+index 0000000..49a3eef
+--- /dev/null
++++ b/pyproject.toml
+@@ -0,0 +1,12 @@
++[tool.pytest.ini_options]
++testpaths = ["tests"]
++pythonpath = ["."]
++
++[tool.ruff]
++target-version = "py312"
++line-length = 100
++# Supplied by the course and kept unchanged.
++extend-exclude = ["lab08_core.py"]
++
++[tool.ruff.lint]
++select = ["E", "F", "I", "B", "UP"]
+diff --git a/requirements.txt b/requirements.txt
+new file mode 100644
+index 0000000..4dfadb6
+--- /dev/null
++++ b/requirements.txt
+@@ -0,0 +1,11 @@
++# Runtime
++numpy==2.3.5
++# Tests and lint
++pytest==8.4.2
++ruff==0.14.0
++# Dependencies of pytest, pinned too so every install is the same
++colorama==0.4.6; sys_platform == "win32"
++iniconfig==2.3.1
++packaging==26.4
++pluggy==1.7.0
++Pygments==2.21.0
+diff --git a/shoplearn/__init__.py b/shoplearn/__init__.py
+new file mode 100644
+index 0000000..3cb50f8
+--- /dev/null
++++ b/shoplearn/__init__.py
+@@ -0,0 +1 @@
++"""A Q-learning shop manager that remembers what it learned."""
+diff --git a/shoplearn/learners.py b/shoplearn/learners.py
+new file mode 100644
+index 0000000..6a587b5
+--- /dev/null
++++ b/shoplearn/learners.py
+@@ -0,0 +1,31 @@
++"""The three learning functions: value iteration's backup, Q-learning's choice and update."""
++
++import numpy as np
++
++
++def bellman_backup(p_next, reward, mask, v, gamma) -> np.ndarray:
++    """One-step lookahead: q[s, a] = R[s, a] + gamma * sum over s2 of P[a, s, s2] * v[s2].
++
++    ``p_next`` is indexed (action, state, next state), so ``p_next @ v`` has shape
++    (action, state) and is transposed to line up with ``reward``. Orders that do not fit
++    get -inf so that a maximum never picks them.
++    """
++    q = reward + gamma * (p_next @ v).T
++    return np.where(mask, q, -np.inf)
++
++
++def epsilon_greedy(q, state, epsilon, mask, rng) -> int:
++    """With probability ``epsilon`` a random legal order, otherwise the best legal one.
++
++    Ties go to the smaller order, because ``argmax`` returns the first maximum.
++    """
++    legal = np.flatnonzero(mask[state])
++    if rng.random() < epsilon:
++        return int(rng.choice(legal))
++    return int(legal[np.argmax(q[state, legal])])
++
++
++def q_update(q, state, action, reward, next_state, alpha, gamma, mask) -> None:
++    """Move q[state, action] a fraction ``alpha`` towards reward + gamma * best next value."""
++    target = reward + gamma * q[next_state, mask[next_state]].max()
++    q[state, action] += alpha * (target - q[state, action])
+diff --git a/tests/test_learners.py b/tests/test_learners.py
+new file mode 100644
+index 0000000..3ed40c2
+--- /dev/null
++++ b/tests/test_learners.py
+@@ -0,0 +1,18 @@
++import numpy as np
++
++import lab08_core as core
++from shoplearn.learners import bellman_backup, epsilon_greedy, q_update
++
++
++def test_bellman_backup_follows_the_rules_of_the_shop():
++    core.check_bellman_backup(bellman_backup)
++
++
++def test_choice_and_update_follow_the_rules_of_q_learning():
++    core.check_q_learning(epsilon_greedy, q_update)
++
++
++def test_greedy_ties_go_to_the_smaller_order():
++    mask = core.legal_mask(core.ShopParams())
++    q = np.where(mask, 0.0, -np.inf)
++    assert epsilon_greedy(q, 3, 0.0, mask, np.random.default_rng(0)) == 0
+-- 
+2.43.0
+
+
+From 347566d26d8dec9c3894daa267218e2c0cbca1a3 Mon Sep 17 00:00:00 2001
+From: Student <student@example.com>
+Date: Thu, 10 Dec 2026 21:10:14 +0500
+Subject: [PATCH 2/7] Add a resumable Q-learning session that matches
+ run_q_learning
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Wi6k31MMLh1rxYce2cn5os
+---
+ shoplearn/session.py  | 90 +++++++++++++++++++++++++++++++++++++++++++
+ tests/test_session.py | 50 ++++++++++++++++++++++++
+ 2 files changed, 140 insertions(+)
+ create mode 100644 shoplearn/session.py
+ create mode 100644 tests/test_session.py
+
+diff --git a/shoplearn/session.py b/shoplearn/session.py
+new file mode 100644
+index 0000000..c153d2f
+--- /dev/null
++++ b/shoplearn/session.py
+@@ -0,0 +1,90 @@
++"""Q-learning that can stop and continue: the loop of ``run_q_learning``, with its state kept."""
++
++import math
++from dataclasses import dataclass
++
++import numpy as np
++
++from lab08_core import InventoryEnv, ShopParams, legal_mask
++from shoplearn.learners import epsilon_greedy, q_update
++
++GAMMA = 0.95
++
++
++@dataclass(frozen=True)
++class Settings:
++    """What stays fixed over all sessions of one learner. Invalid values raise ValueError."""
++
++    fee: int
++    seed: int
++    alpha: float = 0.5
++    half_life: float = 50.0
++    epsilon: float = 0.2
++
++    def __post_init__(self) -> None:
++        if not (isinstance(self.fee, int) and self.fee >= 0):
++            raise ValueError("fee must be an integer >= 0")
++        if not (isinstance(self.seed, int) and self.seed >= 0):
++            raise ValueError("seed must be an integer >= 0")
++        # Written as "not (inside)" so that NaN is rejected too.
++        if not 0 < self.alpha <= 1:
++            raise ValueError("alpha must be in (0, 1]")
++        if not self.half_life > 0:
++            raise ValueError("half-life must be > 0 (inf is allowed)")
++        if not 0 <= self.epsilon <= 1:
++            raise ValueError("epsilon must be in [0, 1]")
++
++    @property
++    def params(self) -> ShopParams:
++        return ShopParams(order_fixed_cost=self.fee)
++
++
++@dataclass
++class Session:
++    """Everything the next day of learning depends on."""
++
++    settings: Settings
++    days: int
++    q: np.ndarray
++    visits: np.ndarray
++    env: InventoryEnv
++    agent_rng: np.random.Generator
++
++    @classmethod
++    def new(cls, settings: Settings) -> "Session":
++        """A learner that has seen nothing, seeded exactly like ``run_q_learning``."""
++        env_seed, agent_seed = np.random.SeedSequence(settings.seed).spawn(2)
++        env = InventoryEnv(settings.params)
++        env.reset(seed=env_seed)
++        mask = legal_mask(settings.params)
++        return cls(
++            settings=settings,
++            days=0,
++            q=np.where(mask, 0.0, -np.inf),
++            visits=np.zeros(mask.shape),
++            env=env,
++            agent_rng=np.random.default_rng(agent_seed),
++        )
++
++    def train(self, n_days: int) -> None:
++        """Live ``n_days`` more days in the shop.
++
++        Raises:
++            OverflowError: If the values stop being finite (an absurdly large fee).
++        """
++        s = self.settings
++        mask = legal_mask(s.params)
++        state = self.env.get_state()["stock"]
++        for _ in range(n_days):
++            action = epsilon_greedy(self.q, state, s.epsilon, mask, self.agent_rng)
++            next_state, reward, terminated, truncated, _ = self.env.step(action)
++            step = s.alpha / (1.0 + self.visits[state, action] / s.half_life)
++            self.visits[state, action] += 1
++            q_update(self.q, state, action, reward, next_state, step, GAMMA, mask)
++            state = next_state
++            # A cut-off episode restarts at once, so a saved shop is always ready to step.
++            if terminated or truncated:
++                state, _ = self.env.reset()  # no seed: the demand stream continues
++            self.days += 1
++            if not math.isfinite(self.q[mask].sum()):
++                raise OverflowError("the Q values are no longer finite; is the fee too large?")
+diff --git a/tests/test_session.py b/tests/test_session.py
+new file mode 100644
+index 0000000..6881e0a
+--- /dev/null
++++ b/tests/test_session.py
+@@ -0,0 +1,50 @@
++import numpy as np
++import pytest
++
++import lab08_core as core
++from shoplearn.learners import epsilon_greedy, q_update
++from shoplearn.session import GAMMA, Session, Settings
++
++SETTINGS = Settings(fee=200, seed=3)
++
++
++def reference_q(settings, days):
++    """The table inside the supplied ``run_q_learning``, caught through the update function."""
++    seen = {}
++
++    def spy(q, *args):
++        seen["q"] = q
++        q_update(q, *args)
++
++    core.run_q_learning(settings.params, GAMMA, days, settings.seed, epsilon_greedy, spy,
++                        settings.alpha, settings.half_life, settings.epsilon)
++    return seen["q"]
++
++
++@pytest.mark.parametrize("settings", [
++    SETTINGS,
++    Settings(fee=0, seed=0, alpha=1.0, half_life=float("inf"), epsilon=1.0),
++    Settings(fee=500, seed=11, alpha=0.1, half_life=5.0, epsilon=0.0),
++])
++def test_same_table_as_run_q_learning(settings):
++    session = Session.new(settings)
++    session.train(750)
++    assert np.array_equal(session.q, reference_q(settings, 750))
++
++
++def test_two_calls_equal_one():
++    once, twice = Session.new(SETTINGS), Session.new(SETTINGS)
++    once.train(250)
++    twice.train(100)
++    twice.train(150)
++    assert np.array_equal(once.q, twice.q)
++    assert once.days == twice.days == 250
++
++
++@pytest.mark.parametrize("bad", [
++    {"fee": -1}, {"seed": -1}, {"alpha": 0.0}, {"alpha": 1.5}, {"half_life": 0.0},
++    {"half_life": float("nan")}, {"epsilon": -0.1}, {"epsilon": 1.1},
++])
++def test_settings_out_of_range_are_rejected(bad):
++    with pytest.raises(ValueError):
++        Settings(**({"fee": 0, "seed": 0} | bad))
+-- 
+2.43.0
+
+
+From 28c9afb43a03b819dfba007c022644e0c25bb834 Mon Sep 17 00:00:00 2001
+From: Student <student@example.com>
+Date: Thu, 10 Dec 2026 21:10:15 +0500
+Subject: [PATCH 3/7] Save and load checkpoints: versioned JSON, checksum,
+ atomic write
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Wi6k31MMLh1rxYce2cn5os
+---
+ shoplearn/checkpoint.py  | 121 +++++++++++++++++++++++++++++++++++++++
+ tests/test_checkpoint.py | 109 +++++++++++++++++++++++++++++++++++
+ 2 files changed, 230 insertions(+)
+ create mode 100644 shoplearn/checkpoint.py
+ create mode 100644 tests/test_checkpoint.py
+
+diff --git a/shoplearn/checkpoint.py b/shoplearn/checkpoint.py
+new file mode 100644
+index 0000000..b36c0b5
+--- /dev/null
++++ b/shoplearn/checkpoint.py
+@@ -0,0 +1,121 @@
++"""Save and load a ``Session`` as a versioned JSON file with a checksum.
++
++JSON writes floats with enough digits to read back the identical number, so the table survives
++bit for bit. Loading never executes anything from the file (unlike pickle).
++"""
++
++import dataclasses
++import hashlib
++import json
++import math
++import os
++import tempfile
++from pathlib import Path
++
++import numpy as np
++
++from lab08_core import InventoryEnv, legal_mask
++from shoplearn.session import Session, Settings
++
++FORMAT = "shoplearn-checkpoint"
++VERSION = 1
++
++
++class CheckpointError(Exception):
++    """The file cannot be read or written; the message says why."""
++
++
++def _checksum(data: dict) -> str:
++    text = json.dumps(data, sort_keys=True, separators=(",", ":"))
++    return hashlib.sha256(text.encode()).hexdigest()
++
++
++def _encode(session: Session) -> dict:
++    settings = dataclasses.asdict(session.settings)
++    if math.isinf(settings["half_life"]):
++        settings["half_life"] = "inf"  # standard JSON has no infinity
++    mask = legal_mask(session.settings.params)
++    return {
++        "settings": settings,
++        "days": session.days,
++        # Orders that do not fit hold -inf in the table and null in the file.
++        "q": [[float(x) if ok else None for x, ok in zip(row, legal, strict=True)]
++              for row, legal in zip(session.q, mask, strict=True)],
++        "visits": session.visits.astype(int).tolist(),
++        "env": session.env.get_state(),
++        "agent_rng": session.agent_rng.bit_generator.state,
++    }
++
++
++def _decode(data: dict) -> Session:
++    raw = dict(data["settings"])
++    raw["half_life"] = float(raw["half_life"])
++    settings = Settings(**raw)
++    mask = legal_mask(settings.params)
++
++    days = data["days"]
++    if not (isinstance(days, int) and days >= 1):
++        raise ValueError("bad number of days")
++    q = np.array([[-np.inf if x is None else x for x in row] for row in data["q"]], dtype=float)
++    if q.shape != mask.shape or not np.isfinite(q[mask]).all() or not np.isneginf(q[~mask]).all():
++        raise ValueError("bad Q table")
++    visits = np.array(data["visits"], dtype=float)
++    if visits.shape != mask.shape or not (visits >= 0).all():
++        raise ValueError("bad visit counts")
++
++    env = InventoryEnv(settings.params)
++    env.set_state(data["env"])
++    if data["env"]["stock"] is None or data["env"]["rng"] is None:
++        raise ValueError("the shop was never started")
++    if data["env"]["day"] >= settings.params.horizon:
++        raise ValueError("the saved episode is already over")
++    agent_rng = np.random.default_rng(0)
++    agent_rng.bit_generator.state = data["agent_rng"]
++    return Session(settings, days, q, visits, env, agent_rng)
++
++
++def save(session: Session, path: Path) -> None:
++    """Write the checkpoint atomically: ``path`` holds either the old file or the whole new one."""
++    data = _encode(session)
++    document = {"format": FORMAT, "version": VERSION, "sha256": _checksum(data), "data": data}
++    temporary = None
++    try:
++        with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=path.parent,
++                                         suffix=".tmp", delete=False) as file:
++            temporary = Path(file.name)
++            # No trailing newline: cutting off even one byte then breaks the JSON.
++            json.dump(document, file)
++            file.flush()
++            os.fsync(file.fileno())
++        os.replace(temporary, path)
++    except OSError as exc:
++        raise CheckpointError(f"cannot write {path}: {exc.strerror or exc}") from exc
++    finally:
++        if temporary is not None:
++            temporary.unlink(missing_ok=True)  # already gone after a successful replace
++
++
++def load(path: Path) -> Session:
++    """Read a checkpoint written by ``save``.
++
++    Raises:
++        CheckpointError: If the file is missing, damaged or of another format version.
++    """
++    try:
++        document = json.loads(path.read_bytes().decode("utf-8"))
++    except OSError as exc:
++        raise CheckpointError(f"cannot read {path}: {exc.strerror or exc}") from exc
++    except (ValueError, RecursionError) as exc:
++        raise CheckpointError(f"{path} is damaged or not a checkpoint") from exc
++
++    if not isinstance(document, dict) or document.get("format") != FORMAT:
++        raise CheckpointError(f"{path} is not a shoplearn checkpoint")
++    if document.get("version") != VERSION:
++        raise CheckpointError(
++            f"{path} has format version {document.get('version')!r}; this program reads {VERSION}")
++    try:
++        if document["sha256"] != _checksum(document["data"]):
++            raise ValueError("checksum mismatch")
++        return _decode(document["data"])
++    except (KeyError, TypeError, ValueError, OverflowError, RecursionError) as exc:
++        raise CheckpointError(f"{path} is damaged: its contents do not check out") from exc
+diff --git a/tests/test_checkpoint.py b/tests/test_checkpoint.py
+new file mode 100644
+index 0000000..7b64362
+--- /dev/null
++++ b/tests/test_checkpoint.py
+@@ -0,0 +1,109 @@
++import json
++import os
++
++import numpy as np
++import pytest
++
++from shoplearn import checkpoint
++from shoplearn.checkpoint import CheckpointError
++from shoplearn.session import Session, Settings
++
++
++@pytest.fixture
++def saved(tmp_path):
++    session = Session.new(Settings(fee=200, seed=3))
++    session.train(137)
++    path = tmp_path / "shop.ckpt"
++    checkpoint.save(session, path)
++    return path
++
++
++@pytest.mark.parametrize("first", [1, 99, 100, 101, 357])
++def test_resume_from_file_is_bit_for_bit(tmp_path, first):
++    """Around day 100 the episode is cut off, the easiest place to lose something."""
++    settings = Settings(fee=200, seed=3)
++    path = tmp_path / "shop.ckpt"
++    start = Session.new(settings)
++    start.train(first)
++    checkpoint.save(start, path)
++    resumed = checkpoint.load(path)
++    resumed.train(500 - first)
++
++    whole = Session.new(settings)
++    whole.train(500)
++    assert resumed.q.tobytes() == whole.q.tobytes()
++    assert np.array_equal(resumed.visits, whole.visits)
++    assert resumed.env.get_state() == whole.env.get_state()
++    assert resumed.agent_rng.bit_generator.state == whole.agent_rng.bit_generator.state
++
++
++def test_resume_does_not_replay_old_days(saved, monkeypatch):
++    session = checkpoint.load(saved)
++    steps = []
++    original = session.env.step
++    monkeypatch.setattr(session.env, "step", lambda a: steps.append(a) or original(a))
++    session.train(10)
++    assert len(steps) == 10
++    assert session.days == 147
++
++
++def test_infinite_half_life_survives_the_file(tmp_path):
++    session = Session.new(Settings(fee=0, seed=0, half_life=float("inf")))
++    session.train(5)
++    checkpoint.save(session, tmp_path / "a.ckpt")
++    assert checkpoint.load(tmp_path / "a.ckpt").settings == session.settings
++
++
++def test_every_truncation_is_detected(saved):
++    whole = saved.read_bytes()
++    for length in range(0, len(whole), 37):
++        saved.write_bytes(whole[:length])
++        with pytest.raises(CheckpointError):
++            checkpoint.load(saved)
++    saved.write_bytes(whole[:-1])
++    with pytest.raises(CheckpointError):
++        checkpoint.load(saved)
++
++
++@pytest.mark.parametrize("content", [b"", b"\x00\xff\xfe", b"[1, 2]", b"{}", b"[" * 100_000])
++def test_garbage_is_rejected(tmp_path, content):
++    path = tmp_path / "bad.ckpt"
++    path.write_bytes(content)
++    with pytest.raises(CheckpointError):
++        checkpoint.load(path)
++
++
++def test_changed_value_fails_the_checksum(saved):
++    document = json.loads(saved.read_text())
++    document["data"]["days"] += 1
++    saved.write_text(json.dumps(document))
++    with pytest.raises(CheckpointError, match="damaged"):
++        checkpoint.load(saved)
++
++
++def test_other_version_is_refused(saved):
++    document = json.loads(saved.read_text())
++    document["version"] = 99
++    saved.write_text(json.dumps(document))
++    with pytest.raises(CheckpointError, match="version 99"):
++        checkpoint.load(saved)
++
++
++def test_missing_file(tmp_path):
++    with pytest.raises(CheckpointError, match="cannot read"):
++        checkpoint.load(tmp_path / "nothing.ckpt")
++
++
++def test_failed_write_keeps_the_old_file(saved, monkeypatch):
++    before = saved.read_bytes()
++    session = checkpoint.load(saved)
++    session.train(1)
++
++    def disk_full(*args):
++        raise OSError("disk full")
++
++    monkeypatch.setattr(os, "replace", disk_full)
++    with pytest.raises(CheckpointError, match="disk full"):
++        checkpoint.save(session, saved)
++    assert saved.read_bytes() == before
++    assert list(saved.parent.iterdir()) == [saved]
+-- 
+2.43.0
+
+
+From c6a4ad537db1e9367e5edf3e9611d529d70167e3 Mon Sep 17 00:00:00 2001
+From: Student <student@example.com>
+Date: Thu, 10 Dec 2026 21:10:24 +0500
+Subject: [PATCH 4/7] Add the train, evaluate and compare commands with clean
+ error messages
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Wi6k31MMLh1rxYce2cn5os
+---
+ .gitignore            |   2 +
+ shoplearn/__main__.py |   5 ++
+ shoplearn/cli.py      | 138 ++++++++++++++++++++++++++++++++++++++++++
+ tests/test_cli.py     | 115 +++++++++++++++++++++++++++++++++++
+ 4 files changed, 260 insertions(+)
+ create mode 100644 shoplearn/__main__.py
+ create mode 100644 shoplearn/cli.py
+ create mode 100644 tests/test_cli.py
+
+diff --git a/.gitignore b/.gitignore
+index 78a7e19..cb7193b 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -4,3 +4,5 @@ __pycache__/
+ .pytest_cache/
+ .ruff_cache/
+ .DS_Store
++*.ckpt
++*.tmp
+diff --git a/shoplearn/__main__.py b/shoplearn/__main__.py
+new file mode 100644
+index 0000000..ac35b1c
+--- /dev/null
++++ b/shoplearn/__main__.py
+@@ -0,0 +1,5 @@
++import sys
++
++from shoplearn.cli import main
++
++sys.exit(main())
+diff --git a/shoplearn/cli.py b/shoplearn/cli.py
+new file mode 100644
+index 0000000..c4f5166
+--- /dev/null
++++ b/shoplearn/cli.py
+@@ -0,0 +1,138 @@
++"""The command line: train, evaluate, compare."""
++
++import argparse
++import hashlib
++import json
++import sys
++from pathlib import Path
++
++import numpy as np
++
++from lab08_core import (
++    compare_strategies,
++    greedy_policy,
++    legal_mask,
++    run_value_iteration,
++    score_policy,
++)
++from shoplearn import checkpoint
++from shoplearn.learners import bellman_backup, epsilon_greedy, q_update
++from shoplearn.session import GAMMA, Session, Settings
++
++
++def _at_least(minimum: int):
++    """An argparse type: an integer that is >= ``minimum``."""
++
++    def parse(text: str) -> int:
++        try:
++            value = int(text)
++        except ValueError:
++            raise argparse.ArgumentTypeError(f"not an integer: {text!r}") from None
++        if value < minimum:
++            raise argparse.ArgumentTypeError(f"must be >= {minimum}, got {value}")
++        return value
++
++    return parse
++
++
++def build_parser() -> argparse.ArgumentParser:
++    parser = argparse.ArgumentParser(prog="python -m shoplearn", allow_abbrev=False,
++                                     description="A Q-learning shop manager that remembers.")
++    commands = parser.add_subparsers(dest="command", required=True)
++
++    train = commands.add_parser("train", help="learn and save a checkpoint", allow_abbrev=False)
++    train.add_argument("--fee", type=_at_least(0), required=True, help="delivery fee")
++    train.add_argument("--days", type=_at_least(1), required=True, help="days in this run")
++    train.add_argument("--seed", type=_at_least(0), required=True)
++    train.add_argument("--out", type=Path, required=True, help="checkpoint to write")
++    train.add_argument("--resume", type=Path, help="checkpoint to continue from")
++    # No defaults here: on resume we must know whether the user typed the option.
++    # The defaults live in Settings, which also checks the ranges.
++    train.add_argument("--alpha", type=float, help="first step size (default 0.5)")
++    train.add_argument("--half-life", type=float, help="step-size half-life (default 50)")
++    train.add_argument("--epsilon", type=float, help="exploration (default 0.2)")
++    train.set_defaults(run=run_train)
++
++    evaluate = commands.add_parser("evaluate", help="score the saved policy", allow_abbrev=False)
++    evaluate.add_argument("file", type=Path)
++    evaluate.set_defaults(run=run_evaluate)
++
++    compare = commands.add_parser("compare", help="the three routes of Lab 07",
++                                  allow_abbrev=False)
++    compare.add_argument("--fee", type=_at_least(0), required=True)
++    compare.add_argument("--days", type=_at_least(1), required=True)
++    compare.add_argument("--n-seeds", type=_at_least(2), required=True)
++    compare.set_defaults(run=run_compare)
++    return parser
++
++
++def run_train(args: argparse.Namespace) -> None:
++    given = {name: value for name in ("fee", "seed", "alpha", "half_life", "epsilon")
++             if (value := getattr(args, name)) is not None}
++    requested = Settings(**given)  # checks every range, also on resume
++
++    if args.resume is None:
++        session = Session.new(requested)
++    else:
++        session = checkpoint.load(args.resume)
++        for name, value in given.items():
++            saved = getattr(session.settings, name)
++            if value != saved:
++                option = "--" + name.replace("_", "-")
++                raise ValueError(f"{option} {value} does not match the checkpoint ({saved})")
++
++    session.train(args.days)
++    checkpoint.save(session, args.out)
++    print(f"trained {args.days} days ({session.days} in total), saved to {args.out}")
++
++
++def run_evaluate(args: argparse.Namespace) -> None:
++    session = checkpoint.load(args.file)
++    params = session.settings.params
++    policy = greedy_policy(session.q, legal_mask(params))
++    score = score_policy(params, policy, GAMMA)
++    optimum = run_value_iteration(params, GAMMA, bellman_backup).score
++    table = np.ascontiguousarray(session.q, dtype="<f8")
++    print(json.dumps({
++        "days_trained": session.days,
++        "fee": session.settings.fee,
++        "seed": session.settings.seed,
++        "score": score,
++        "optimum": optimum,
++        "regret": optimum - score,
++        "policy": policy.probs.argmax(axis=1).tolist(),
++        "q_sha256": hashlib.sha256(table.tobytes()).hexdigest(),
++    }, allow_nan=False))
++
++
++def run_compare(args: argparse.Namespace) -> None:
++    comparison = compare_strategies(
++        Settings(fee=args.fee, seed=0).params, GAMMA,
++        backup=bellman_backup, choose_action=epsilon_greedy, update=q_update,
++        q_steps=args.days, seeds=tuple(range(args.n_seeds)),
++    )
++    # Wall-clock time is left out so that the same command prints the same output.
++    routes = [{k: v for k, v in row.items() if k != "seconds_per_run"}
++              for row in comparison.rows()]
++    print(json.dumps({
++        "fee": args.fee,
++        "days": args.days,
++        "n_seeds": args.n_seeds,
++        "optimum": comparison.optimum,
++        "routes": routes,
++    }, allow_nan=False))
++
++
++def main(argv: list[str] | None = None) -> int:
++    """Run one command. Expected failures become one line on stderr, never a traceback."""
++    args = build_parser().parse_args(argv)  # exits with code 2 on a bad argument
++    try:
++        args.run(args)
++    except (checkpoint.CheckpointError, ValueError, ArithmeticError, RuntimeError,
++            MemoryError, np.linalg.LinAlgError) as exc:
++        print(f"error: {exc or type(exc).__name__}", file=sys.stderr)
++        return 1
++    except KeyboardInterrupt:
++        print("error: interrupted, nothing was saved", file=sys.stderr)
++        return 130
++    return 0
+diff --git a/tests/test_cli.py b/tests/test_cli.py
+new file mode 100644
+index 0000000..af4206e
+--- /dev/null
++++ b/tests/test_cli.py
+@@ -0,0 +1,115 @@
++"""The contract of the assignment, run the way a user runs it."""
++
++import json
++import subprocess
++import sys
++from pathlib import Path
++
++import pytest
++
++ROOT = Path(__file__).resolve().parents[1]
++
++
++def run(*args):
++    return subprocess.run([sys.executable, "-m", "shoplearn", *map(str, args)],
++                          cwd=ROOT, capture_output=True, text=True, timeout=120)
++
++
++def train(out, days, *extra, fee=200, seed=1):
++    return run("train", "--fee", fee, "--days", days, "--seed", seed, "--out", out, *extra)
++
++
++def evaluate(path):
++    result = run("evaluate", path)
++    assert result.returncode == 0, result.stderr
++    return json.loads(result.stdout)
++
++
++def assert_clean_failure(result):
++    assert result.returncode != 0
++    assert result.stderr.strip()
++    assert "Traceback" not in result.stderr
++
++
++def test_several_sessions_give_the_same_table_as_one(tmp_path):
++    parts, whole = tmp_path / "parts.ckpt", tmp_path / "whole.ckpt"
++    assert train(parts, 150).returncode == 0
++    assert train(parts, 1, "--resume", parts).returncode == 0
++    assert train(parts, 249, "--resume", parts).returncode == 0
++    assert train(whole, 400).returncode == 0
++    assert evaluate(parts) == evaluate(whole)
++
++
++def test_evaluate_report(tmp_path):
++    path = tmp_path / "shop.ckpt"
++    train(path, 300)
++    report = evaluate(path)
++    assert set(report) >= {"days_trained", "fee", "seed", "score", "optimum", "regret",
++                           "policy", "q_sha256"}
++    assert (report["days_trained"], report["fee"], report["seed"]) == (300, 200, 1)
++    assert report["regret"] == report["optimum"] - report["score"]
++    assert report["regret"] >= -1e-6
++    assert len(report["policy"]) == 11
++    assert all(0 <= order <= 10 - stock for stock, order in enumerate(report["policy"]))
++
++
++def test_compare_report():
++    result = run("compare", "--fee", 200, "--days", 200, "--n-seeds", 2)
++    assert result.returncode == 0, result.stderr
++    report = json.loads(result.stdout)
++    assert [r["route"] for r in report["routes"]] == [
++        "order-up-to sweep", "value iteration", "Q-learning"]
++    assert all({"runs", "regret_mean", "score_sd"} <= set(r) for r in report["routes"])
++
++
++@pytest.mark.parametrize("args", [
++    ["--fee", "-1", "--days", "5", "--seed", "0"],
++    ["--fee", "1.5", "--days", "5", "--seed", "0"],
++    ["--fee", "9" * 400, "--days", "5", "--seed", "0"],
++    ["--fee", "0", "--days", "0", "--seed", "0"],
++    ["--fee", "0", "--days", "5", "--seed", "-2"],
++    ["--fee", "0", "--days", "5"],
++    ["--fee", "0", "--days", "5", "--seed", "0", "--alpha", "0"],
++    ["--fee", "0", "--days", "5", "--seed", "0", "--half-life", "nan"],
++    ["--fee", "0", "--days", "5", "--seed", "0", "--epsilon", "2"],
++])
++def test_bad_arguments(tmp_path, args):
++    out = tmp_path / "shop.ckpt"
++    assert_clean_failure(run("train", *args, "--out", out))
++    assert not out.exists()
++
++
++@pytest.mark.parametrize("change", [
++    {"fee": 201}, {"seed": 2}, {"extra": ("--alpha", "0.4")},
++    {"extra": ("--half-life", "inf")}, {"extra": ("--epsilon", "0.3")},
++])
++def test_resume_with_other_settings(tmp_path, change):
++    saved, out = tmp_path / "shop.ckpt", tmp_path / "new.ckpt"
++    train(saved, 10)
++    extra = change.pop("extra", ())
++    result = train(out, 10, "--resume", saved, *extra, **change)
++    assert_clean_failure(result)
++    assert "does not match" in result.stderr
++    assert not out.exists()
++
++
++def test_resume_accepts_the_same_settings(tmp_path):
++    saved = tmp_path / "shop.ckpt"
++    train(saved, 10, "--alpha", "0.3")
++    assert train(saved, 10, "--resume", saved, "--alpha", "0.30").returncode == 0
++    assert train(saved, 10, "--resume", saved).returncode == 0  # saved alpha applies
++
++
++def test_damaged_and_missing_checkpoints(tmp_path):
++    saved, out = tmp_path / "shop.ckpt", tmp_path / "new.ckpt"
++    train(saved, 10)
++    saved.write_bytes(saved.read_bytes()[:100])
++    for path in (saved, tmp_path / "missing.ckpt", tmp_path):
++        assert_clean_failure(run("evaluate", path))
++        assert_clean_failure(train(out, 10, "--resume", path))
++        assert not out.exists()
++
++
++def test_unwritable_output(tmp_path):
++    assert_clean_failure(train(tmp_path / "no" / "such" / "dir.ckpt", 5))
++    assert_clean_failure(train(tmp_path, 5))
+-- 
+2.43.0
+
+
+From a5b5b487c4fe81f9c001036ca1853deeba9de318 Mon Sep 17 00:00:00 2001
+From: Student <student@example.com>
+Date: Thu, 10 Dec 2026 21:10:56 +0500
+Subject: [PATCH 5/7] Run lint and tests in GitHub Actions on every push
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Wi6k31MMLh1rxYce2cn5os
+---
+ .github/workflows/tests.yml | 19 +++++++++++++++++++
+ 1 file changed, 19 insertions(+)
+ create mode 100644 .github/workflows/tests.yml
+
+diff --git a/.github/workflows/tests.yml b/.github/workflows/tests.yml
+new file mode 100644
+index 0000000..eef6f0e
+--- /dev/null
++++ b/.github/workflows/tests.yml
+@@ -0,0 +1,19 @@
++name: tests
++
++on: [push, pull_request]
++
++permissions:
++  contents: read
++
++jobs:
++  test:
++    runs-on: ubuntu-latest
++    steps:
++      - uses: actions/checkout@v5
++      - uses: actions/setup-python@v6
++        with:
++          python-version: "3.12"
++          cache: pip
++      - run: pip install -r requirements.txt
++      - run: ruff check .
++      - run: pytest -v
+-- 
+2.43.0
+
+
+From 5dda186a035a93c32424e1d0146b872ebab4b89c Mon Sep 17 00:00:00 2001
+From: Student <student@example.com>
+Date: Thu, 10 Dec 2026 21:10:56 +0500
+Subject: [PATCH 6/7] Replace the assignment text with a README for users
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Wi6k31MMLh1rxYce2cn5os
+---
+ README.md | 238 +++++++++++++-----------------------------------------
+ 1 file changed, 54 insertions(+), 184 deletions(-)
+
+diff --git a/README.md b/README.md
+index 51cfaf0..4f95e37 100644
+--- a/README.md
++++ b/README.md
+@@ -1,205 +1,75 @@
+-# Lab 08 — The learner that remembers, and the repository that proves it
++# shoplearn: a shop manager that remembers
+ 
+-Content: Reinforcement Learning · Narxoz University
+-
+-In Lab 07 your learner lived inside a notebook: it learned, printed a table, and forgot everything when the
+-session ended. In this lab you turn it into **a program somebody else can run**. It stops, **remembers what it
+-learned**, continues in a new session exactly where it was, and lives in a repository that shows it works.
+-
+-There is no new algorithm. What is new is the engineering, and the repository is marked together with the
+-behaviour.
+-
+-**Due: Thursday 10 December 2026, 23:59 (Asia/Almaty).** 15 points.
+-
+-**No API key. No GPU. No cost.** There is no notebook in this lab: you need Python and git on your own computer.
+-**Use Python 3.12**: your program is checked with it, so your pinned versions must install on it. The
+-instructor's reference solution was run with Python 3.12 on an Apple-silicon Mac.
++A Q-learning agent that learns how many units a one-product shop should order each morning. It
++saves what it learned and continues in a later run: training in several sessions gives exactly the
++same table as training once.
+ 
+ ## Setup
+ 
+-1. Press **Use this template** → *Create a new repository*, choose **Public**, and give it a name such as
+-   `lab-08-AI-course`. Do **not** fork this repository.
+-   ([GitHub: creating a repository from a template](https://docs.github.com/en/repositories/creating-and-managing-repositories/creating-a-repository-from-a-template))
+-2. Clone your new repository.
+-3. **Commit as you work.** The history is part of what is marked; one large commit at the end shows no history.
+-
+-## What you bring
+-
+-Your three functions from Lab 07, with the same signatures:
+-
+-```python
+-bellman_backup(p_next, reward, mask, v, gamma) -> np.ndarray
+-epsilon_greedy(q, state, epsilon, mask, rng) -> int
+-q_update(q, state, action, reward, next_state, alpha, gamma, mask) -> None
+-```
+-
+-They go into the module **`shoplearn/learners.py`**, importable as `shoplearn.learners`. Test them with
+-`check_bellman_backup` and `check_q_learning` from `lab08_core` before you build anything on them.
+-
+-## What is supplied
+-
+-`lab08_core.py` is the Lab 07 file with **one addition**: `InventoryEnv.get_state()` and
+-`InventoryEnv.set_state()`, which return and restore everything the shop needs to continue (a round trip through
+-JSON is fine). Keep the file unchanged; you may move it into your package.
+-
+-## The program
+-
+-A package `shoplearn`, run as `python -m shoplearn`. The discount factor is γ = 0.95 everywhere.
+-
+-### train
++You need git and **Python 3.12**.
+ 
+-```
+-python -m shoplearn train --fee F --days N --seed S --out FILE [--resume FILE]
+-                          [--alpha A] [--half-life H] [--epsilon E]
++```bash
++git clone <URL of this repository> shoplearn-lab
++cd shoplearn-lab
++python3.12 -m venv .venv
++source .venv/bin/activate          # Windows: py -3.12 -m venv .venv, then .venv\Scripts\activate
++pip install -r requirements.txt
+ ```
+ 
+-| argument | meaning | allowed |
+-|---|---|---|
+-| `--fee` | delivery fee (`order_fixed_cost`) | integer ≥ 0 |
+-| `--days` | days to train **in this run** | integer ≥ 1 |
+-| `--seed` | seed of the run | integer ≥ 0 |
+-| `--alpha` | first step size, default 0.5 | in (0, 1] |
+-| `--half-life` | step-size half-life in visits, default 50 | > 0, `inf` allowed |
+-| `--epsilon` | exploration, default 0.2 | in [0, 1] |
+-
+-- **Without `--resume`**, the table Q must be the one the loop of `run_q_learning` would produce for the same
+-  fee, seed, days and settings, using your three functions. Read that function in `lab08_core.py`: the seeds,
+-  the step-size schedule and the end of a 100-day episode all matter.
+-- **With `--resume`**, the program continues from the saved state for N more days and writes the new state to
+-  `--out` (which may be the same file). Training A days and then resuming for B days must give **the same
+-  table, bit for bit**, as training A + B days in one go, for any A and B.
+-- **Resuming must not replay the earlier days.** The point is that the program remembers.
+-- With `--resume`, `--fee` and `--seed` must still be given and must match the file. `--alpha`, `--half-life`
+-  and `--epsilon` are optional then (the saved values apply), and if given they must match. A mismatch is an
+-  error.
+-
+-The file format of the checkpoint is your choice.
+-
+-### evaluate
++Run all commands below from the repository root.
+ 
+-```
+-python -m shoplearn evaluate FILE
+-```
++## Train, resume, evaluate
+ 
+-prints **exactly one JSON object** on standard output, with at least these keys:
+-
+-| key | value |
+-|---|---|
+-| `days_trained` | total days over all sessions |
+-| `fee`, `seed` | the settings saved in the checkpoint |
+-| `score` | `score_policy` of the greedy policy of the table (`greedy_policy`: ties go to the smaller order) |
+-| `optimum` | the score of value iteration run with your `bellman_backup` |
+-| `regret` | `optimum - score` |
+-| `policy` | list of 11 integers: the order for stock 0, 1, …, 10 |
+-| `q_sha256` | `hashlib.sha256(np.ascontiguousarray(q, dtype="<f8").tobytes()).hexdigest()`, where `q` has shape (11, 11) and holds `-np.inf` for orders that do not fit |
+-
+-### compare
+-
+-```
+-python -m shoplearn compare --fee F --days N --n-seeds K
++```bash
++python -m shoplearn train --fee 200 --days 3000 --seed 1 --out shop.ckpt
++python -m shoplearn train --fee 200 --days 2000 --seed 1 --out shop.ckpt --resume shop.ckpt
++python -m shoplearn evaluate shop.ckpt
+ ```
+ 
+-runs the three routes of Lab 07 with `compare_strategies` (Q-learning gets N days, the seeds are 0 … K−1 with
+-K ≥ 2, the sweep keeps its default) and prints one JSON object:
++`evaluate` prints one JSON object: the days trained, the score of the learned policy, the optimum
++(from value iteration), the regret between them, the policy (order for stock 0 to 10) and a
++SHA-256 of the Q table.
+ 
+-```json
+-{"fee": 200, "days": 3000, "n_seeds": 3, "optimum": 0.0,
+- "routes": [{"route": "order-up-to sweep", "runs": 3, "regret_mean": 0.0, "score_sd": 0.0}]}
++| `train` option | meaning | allowed | default |
++|---|---|---|---|
++| `--fee` | delivery fee | integer >= 0 | required |
++| `--days` | days to train in this run | integer >= 1 | required |
++| `--seed` | seed of the run | integer >= 0 | required |
++| `--out` | checkpoint to write | file path in an existing folder | required |
++| `--resume` | checkpoint to continue from | file path | none |
++| `--alpha` | first step size | (0, 1] | 0.5 |
++| `--half-life` | step-size half-life in visits | > 0, `inf` allowed | 50 |
++| `--epsilon` | exploration | [0, 1] | 0.2 |
++
++With `--resume`, `--fee` and `--seed` must match the file. The last three may be left out; if
++given, they must match too.
++
++## Compare the three routes
++
++```bash
++python -m shoplearn compare --fee 200 --days 3000 --n-seeds 3
+ ```
+ 
+-with one entry per route, named as in `Comparison.rows()` (the numbers above are placeholders).
+-
+-### When something is wrong
+-
+-In each of these cases the program **exits with a non-zero code, prints a short message on standard error that
+-says what is wrong, shows no Python traceback, and does not write `--out`**:
+-
+-- a checkpoint that is missing, damaged (a truncated file, too) or of a format version your code does not read;
+-- an argument that is missing or outside the allowed range;
+-- a resume whose settings do not match the checkpoint.
+-
+-### Same input, same output
+-
+-The same command gives the same table every time.
++Runs the order-up-to sweep, value iteration and Q-learning on the same shop.
+ 
+-## What your repository must contain
++## Tests
+ 
+-- **Your own `README.md`**, replacing this one (this text stays on the template repository). A stranger who
+-  follows it, from a fresh clone, must reach a trained and evaluated policy: give the exact commands, including
+-  the one that runs your tests.
+-- **Pinned dependencies**, installable from the repository root in one of two ways: `uv sync` (commit
+-  `uv.lock`; [uv projects](https://docs.astral.sh/uv/guides/projects/)) or `pip install -r requirements.txt`
+-  in a fresh virtual environment (exact `==` versions; add the line `-e .` if your layout needs your package
+-  installed). After either, `python -m shoplearn` (with uv: `uv run python -m shoplearn`) must work from the
+-  repository root.
+-- **Tests** that would catch a regression, above all in the part that remembers.
+-- **A CI workflow** that runs your tests on **every push**
+-  ([GitHub Actions quickstart](https://docs.github.com/en/actions/get-started/quickstart),
+-  [Python in GitHub Actions](https://docs.github.com/en/actions/tutorials/build-and-test-code/python)).
+-- **An incremental history** whose commit messages say what changed. Use branches or pull requests where they
+-  serve a purpose.
+-- **`DESIGN.md`**: the template in this repository, filled in.
+-
+-A layout that works (not required):
+-
+-```
+-README.md   DESIGN.md   pyproject.toml (or requirements.txt)   lab08_core.py
+-shoplearn/  __init__.py  __main__.py  learners.py  …
+-tests/
+-.github/workflows/
++```bash
++pytest
++ruff check .
+ ```
+ 
+-Do not commit your virtual environment, caches or checkpoint files.
+-
+-## What you hand in
+-
+-Submit in Canvas the URL of your **last commit** (`https://github.com/<you>/<repository>/commit/<sha>`). That
+-commit is the one that is marked. The repository must stay public until grades are posted. Late commits are
+-flagged, not hidden.
+-
+-Your program is checked by running it against the contract above, from a fresh clone, by a script you do not
+-have. Your own tests are how you find out before that.
+-
+-## What is assessed
+-
+-The whole assignment (100 %) is evidence for ABET Performance Indicator **PI 2.2 Implementation**: *implements a
+-computing-based solution using appropriate tools, technologies, and programming practices*.
+-
+-| Dimension | Weight | Points | Where the evidence is |
+-|---|---|---|---|
+-| Functional Implementation Against Requirements | 35 % | 5.25 | the program, run against the contract above |
+-| Version Control and Development Practice | 25 % | 3.75 | commit history, repository layout, pins, your `README.md` |
+-| Selection and Use of Tools and Technologies | 20 % | 3 | `DESIGN.md` §2 and how the code uses what you chose |
+-| Code Quality, Testing and Automation | 20 % | 3 | tests, CI runs on GitHub, error handling, readable code |
+-
+-Each dimension is placed at one of four levels by the share of its marks you earn: **Exemplary** from 90 %,
+-**Satisfactory** from 70 %, **Developing** from 50 %, **Unsatisfactory** below 50 %. The dimensions, weights and
+-level descriptions are those of the ABET PI assessment document for CSS-4007, task HW5, p. 4. This lab is the
+-course's evidence for that indicator; its task is a reinforcement-learning one rather than the agent that
+-document describes. The 0 / 50 / 70 / 90 % reading of marks is still awaiting the coordinator's confirmation.
+-
+-There is **no bonus** for extensions.
+-
+-## AI use
+-
+-AI tools, including coding agents, are allowed. Declare them in the last section of `DESIGN.md`: which tools,
+-for what, and which parts of the repository they produced. You must be able to explain every line you submit,
+-and every number you quote must be one your own program printed. The rules are on the course's AI use policy
+-page in Canvas.
+-
+-## Glossary
+-
+-- **Checkpoint**: a file holding everything a program needs to continue later as if it had never stopped.
+-- **Session**: one run of the program, from start to exit.
+-- **Deterministic**: the same inputs give the same outputs.
+-- **CI** (continuous integration): a service that runs your tests automatically on every push.
+-- **Pinned dependency**: a library recorded with its exact version.
++GitHub Actions runs both on every push.
+ 
+-## Files in this template
++## Layout
+ 
+-| File | What it is |
++| path | contents |
+ |---|---|
+-| `README.md` | The assignment (replace it with your own README) |
+-| `DESIGN.md` | The template you fill in |
+-| `lab08_core.py` | The shop, the three routes, the checks (supplied) |
+-| `.gitignore` | Keeps environments and caches out of the history |
++| `lab08_core.py` | the shop and harness supplied by the course (unchanged) |
++| `shoplearn/learners.py` | Bellman backup, epsilon-greedy choice, Q update |
++| `shoplearn/session.py` | settings and the resumable learning loop |
++| `shoplearn/checkpoint.py` | saving and loading |
++| `shoplearn/cli.py` | the command line |
++| `tests/` | tests |
++
++Design decisions are in [DESIGN.md](DESIGN.md).
+-- 
+2.43.0
+
+
+From 7b48c5db38951eb871f43aa8e5c5e72e4d648b79 Mon Sep 17 00:00:00 2001
+From: Student <student@example.com>
+Date: Thu, 10 Dec 2026 21:10:56 +0500
+Subject: [PATCH 7/7] Write the design notes and declare AI use
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Wi6k31MMLh1rxYce2cn5os
+---
+ DESIGN.md | 70 ++++++++++++++++++++++++++++++++++++++-----------------
+ 1 file changed, 49 insertions(+), 21 deletions(-)
+
+diff --git a/DESIGN.md b/DESIGN.md
+index e757fad..0e35865 100644
+--- a/DESIGN.md
++++ b/DESIGN.md
+@@ -1,39 +1,67 @@
+ # Design notes
+ 
+-<!-- STUDENT: replace -->
+-
+-Replace the guidance below with your own text and **delete the line above**; a file that still carries it counts
+-as not written. Short and specific beats long. Every number must be one your own program printed.
+-
+ ## 1. What the program remembers, and what it recomputes
+ 
+-A table with one row per piece of information the program needs to continue or to answer `evaluate`:
+-
+-| Information | Saved in the checkpoint, or recomputed? | Why |
++| Information | Saved or recomputed | Why |
+ |---|---|---|
+-| | | |
++| Q table | saved | It is what was learned. |
++| Visit counts | saved | The step size of a pair depends on how often it was updated. |
++| Shop: stock, day of the episode, demand generator state | saved (`env.get_state()`) | The next demand and the next 100-day cut must be the same. |
++| Agent's random generator state | saved | The next exploration draws must be the same. |
++| Fee, seed, alpha, half-life, epsilon | saved | Used on resume and to refuse mismatched settings. |
++| Total days trained | saved | `evaluate` reports it; it cannot be derived reliably from the rest. |
++| Legal-order mask, shop parameters | recomputed | They follow from the fee and the fixed shop. |
++| Greedy policy, score, optimum, regret, hash | recomputed | They follow from Q and the shop, so a saved copy could only disagree. |
+ 
+-Then: your program is deterministic, so you could save only the fee, the seed and the number of days and replay
+-them. Why do you not? What would replaying cost, and what would break it?
++The program is deterministic, so saving only the settings and the number of days and replaying them
++would give the same table. It does not do that because the assignment requires memory, not replay,
++and because the cost of replay grows with all days ever trained: each new session would pay again
++for every earlier one. Replay would also break silently if anything in the computation changed
++between sessions, such as the learning functions, the shop code or NumPy's random streams. The
++result would be a table the earlier session never had.
+ 
+ ## 2. Tools and storage
+ 
+-For each of these: what you chose, one alternative you considered, and why you chose as you did.
++| Choice | Alternative considered | Why this one |
++|---|---|---|
++| **Checkpoint:** JSON with a format name, version number and SHA-256 | `pickle`, or NumPy `.npz` | JSON is readable and loading it runs no code (pickle can). It holds the 128-bit generator states as they are, and floats read back bit for bit. `.npz` is compact but needs a second encoding for the generator states. The tables are tiny, so size does not matter. |
++| **Command line:** `argparse` | `click` | It is in the standard library, supports subcommands and custom types, and reports bad arguments without a traceback. `click` would add a dependency for no needed feature. |
++| **Tests:** `pytest` | `unittest` | Parametrised cases and the `tmp_path` and `monkeypatch` fixtures keep the tests short. |
++| **Pinning:** `requirements.txt` with `==` | `uv` with `uv.lock` | Needs only `venv` and `pip`, which come with Python. The cost: no file hashes, and the list is kept by hand. |
++| **CI:** GitHub Actions | GitLab CI | The repository is on GitHub, so nothing else has to be connected. It runs `ruff` and `pytest` on Python 3.12. |
+ 
+-- Checkpoint format
+-- Command line library
+-- Test tool
+-- Dependency pinning
+-- CI
++Two choices in how they are used:
++
++- The file is written to a temporary file and then moved over the target with `os.replace`, so an
++  interrupted write leaves the old checkpoint intact. This matters when `--out` equals `--resume`.
++- `Settings` is the one place that checks ranges, for the command line and for loaded files alike.
+ 
+ ## 3. Failure behaviour
+ 
+-| Failure | What the program does | Which test covers it |
++Every failure below exits with a non-zero code, prints a message on standard error without a
++traceback, and writes no `--out`.
++
++| Failure | What the program does | Test |
+ |---|---|---|
+-| | | |
++| Checkpoint missing or unreadable | `cannot read ...` | `test_missing_file`, `test_damaged_and_missing_checkpoints` |
++| Truncated or garbage file | `... is damaged or not a checkpoint` | `test_every_truncation_is_detected`, `test_garbage_is_rejected` |
++| Valid JSON with a changed value | checksum fails: `... is damaged` | `test_changed_value_fails_the_checksum` |
++| Other format version | names both versions | `test_other_version_is_refused` |
++| Argument missing or out of range | usage line or `error: ...` | `test_bad_arguments` |
++| Resume with other settings | `... does not match the checkpoint` | `test_resume_with_other_settings` |
++| Output cannot be written | `cannot write ...`, old file kept | `test_unwritable_output`, `test_failed_write_keeps_the_old_file` |
++
++**Not handled:** two runs writing the same checkpoint at the same time. Each write is atomic, so the
++file is never half written, but the later run replaces the earlier one and its days are lost.
++Handling it would take a lock file held from load to save, with care for locks left behind by a
++crashed run.
+ 
+-Name one failure your program does **not** handle, and what handling it would take.
++The checksum detects accidental damage only. Someone who edits the file can also recompute it.
+ 
+ ## 4. AI-use declaration
+ 
+-Which AI tools you used, for what, and which parts of the repository they produced. If you used none, say so.
++I used **Claude (Anthropic), as a coding agent**. From the assignment text and the course template
++it produced `shoplearn/` (including the three functions in `learners.py`), `tests/`,
++`requirements.txt`, `pyproject.toml`, the CI workflow, the additions to `.gitignore`, `README.md`,
++this file, and the commits and their messages. It built them in one working session.
++`lab08_core.py` and the DESIGN.md template come from the course.
+-- 
+2.43.0
+
