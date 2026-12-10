@@ -61,7 +61,14 @@ The checksum detects accidental damage only. Someone who edits the file can also
 ## 4. AI-use declaration
 
 I used **Claude (Anthropic), as a coding agent**. From the assignment text and the course template
-it produced `shoplearn/` (including the three functions in `learners.py`), `tests/`,
-`requirements.txt`, `pyproject.toml`, the CI workflow, the additions to `.gitignore`, `README.md`,
-this file, and the commits and their messages. It built them in one working session.
+it produced `shoplearn/` (for `learners.py` see below), `tests/`, `requirements.txt`,
+`pyproject.toml`, the CI workflow, the additions to `.gitignore`, `README.md`, this file, and the
+commits and their messages. It built them in one working session.
+
+The three functions in `learners.py` are the ones from my Lab 07 notebook. As declared in Lab 07,
+Claude wrote their code there too.
+
+A second AI review (Claude, a separate chat) checked the program against the assignment contract
+and pointed out the placeholder clone URL in the README, which was then fixed.
+
 `lab08_core.py` and the DESIGN.md template come from the course.
