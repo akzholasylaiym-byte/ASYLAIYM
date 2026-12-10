@@ -9,8 +9,8 @@ same table as training once.
 You need git and **Python 3.12**.
 
 ```bash
-git clone <URL of this repository> shoplearn-lab
-cd shoplearn-lab
+git clone https://github.com/akzholasylaiym-byte/ASYLAIYM.git
+cd ASYLAIYM
 python3.12 -m venv .venv
 source .venv/bin/activate          # Windows: py -3.12 -m venv .venv, then .venv\Scripts\activate
 pip install -r requirements.txt
