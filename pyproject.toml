@@ -1,0 +1,12 @@
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+# Supplied by the course and kept unchanged.
+extend-exclude = ["lab08_core.py"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
